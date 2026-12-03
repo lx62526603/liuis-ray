@@ -15,7 +15,7 @@ apt-get update && apt-get install -y ca-certificates curl
 ```
 
 ```bash
-bash -c 'set -o pipefail; curl -fsSL https://raw.githubusercontent.com/lx62526603/liuis-ray/v0.7.5/install.sh | bash'
+bash -c 'set -o pipefail; curl -fsSL https://raw.githubusercontent.com/lx62526603/liuis-ray/v0.8.0/install.sh | bash'
 ```
 
 普通升级保留连接凭据。两个运行组件均使用固定版本的官方发行文件，并验证 SHA-256；下载校验通过后才修改现有服务。
@@ -64,7 +64,7 @@ liuisray uninstall
 旧版菜单尚无选项 `13` 时，在 root 终端运行下面这一行，仅升级菜单，不执行原安装器：
 
 ```bash
-bash -c 'set -e; f=$(mktemp); trap '\''rm -f -- "$f"'\'' EXIT; curl -fsSL https://raw.githubusercontent.com/lx62526603/liuis-ray/v0.7.5/update-script.sh -o "$f"; bash "$f"'
+bash -c 'set -e; f=$(mktemp); trap '\''rm -f -- "$f"'\'' EXIT; curl -fsSL https://raw.githubusercontent.com/lx62526603/liuis-ray/v0.8.0/update-script.sh -o "$f"; bash "$f"'
 ```
 
 ## 全新重装
@@ -72,7 +72,7 @@ bash -c 'set -e; f=$(mktemp); trap '\''rm -f -- "$f"'\'' EXIT; curl -fsSL https:
 已有旧版也可以直接执行这一行，无需先进入旧菜单：
 
 ```bash
-bash -c 'set -o pipefail; curl -fsSL https://raw.githubusercontent.com/lx62526603/liuis-ray/v0.7.5/install.sh | bash -s -- --reinstall'
+bash -c 'set -o pipefail; curl -fsSL https://raw.githubusercontent.com/lx62526603/liuis-ray/v0.8.0/install.sh | bash -s -- --reinstall'
 ```
 
 先下载、校验并检查新组件，再备份旧安装，停止服务，清理本项目旧文件，最后全新安装。地址、节点名称和端口沿用已保存设置，也可通过参数修改；连接凭据、密钥和证书全部重新生成，客户端必须重新导入新链接。
@@ -88,7 +88,7 @@ liuisray uninstall
 旧版本尚无此命令时，也可用新脚本直接卸载：
 
 ```bash
-bash -c 'set -o pipefail; curl -fsSL https://raw.githubusercontent.com/lx62526603/liuis-ray/v0.7.5/install.sh | bash -s -- --uninstall'
+bash -c 'set -o pipefail; curl -fsSL https://raw.githubusercontent.com/lx62526603/liuis-ray/v0.8.0/install.sh | bash -s -- --uninstall'
 ```
 
 与重装使用同一套清理逻辑。系统依赖、系统账户、云平台及本机防火墙规则、系统网络调度设置、公共日志和其他项目文件保留。
@@ -123,16 +123,19 @@ v0.7.0 新增菜单 `12` 和 `liuisray xhttp`，独立安装这条通道，并�
 
 v0.7.5 起，独立 XHTTP 通道默认固定使用与第三方客户端兼容的 `Xray 26.7.28`，在 `realitySettings` 中显式设置 `minClientVer: "1.0.0"`，将默认及已保存的 `www.cloudflare.com` / `www.microsoft.com` Reality 目标自动迁移到 `www.bing.com`，并在生成的 `vless://` 链接中显式附带 `alpn=h2`（解决 Clash Verge / Mihomo 与 Sub-Store 下 Xray 26.9.9+ 要求 `X25519MLKEM768` 导致的 `REALITY authentication failed`，以及未声明 `alpn=h2` 导致的 HTTP/2 协商超时）。如需测试上游最新正式版内核，可显式传入 `--latest-core`。
 
+v0.8.0 进一步完善了多通道生命周期与工程健壮性：`liuisray qr` / `logs` / `restart` / `uninstall` 均已联动支持已安装的 XHTTP 通道；`install-xhttp.sh` 新增 `--port-range MIN-MAX`、换端口自动清理旧 UFW 规则、自动继承主配置的节点名（`#<NODE_NAME>-xhttp`）、复用本机已验证的 `26.7.28` 内核以及 `uninstall` 子命令；主脚本升级配置改用 Python `json` 安全解析（替代脆弱的 `sed`），补齐 `xray.service` 的 `ProtectSystem=strict` 等 systemd 硬化，并引入 GitHub Actions CI（含真机 Mihomo + Xray 端到端握手回归）。
+
 已有旧版安装时，使用下面的命令即可添加或原地修复已有 XHTTP 通道（保留原端口、UUID、密钥与路径，迁移 SNI 后请重新导入生成的链接）：
 
 ```bash
-bash -c 'set -e; f=$(mktemp); trap '\''rm -f -- "$f"'\'' EXIT; curl -fsSL https://raw.githubusercontent.com/lx62526603/liuis-ray/v0.7.5/install-xhttp.sh -o "$f"; bash "$f" install'
+bash -c 'set -e; f=$(mktemp); trap '\''rm -f -- "$f"'\'' EXIT; curl -fsSL https://raw.githubusercontent.com/lx62526603/liuis-ray/v0.8.0/install-xhttp.sh -o "$f"; bash "$f" install'
 ```
 
-首次安装默认随机选择空闲 TCP 端口，更新时保留原端口和凭据。请在云平台防火墙放行输出的 TCP 端口；已启用的 UFW 会自动添加放行规则。新通道默认 SNI 为 `www.bing.com`，原通道的目标不变。
+首次安装默认随机选择空闲 TCP 端口，更新时保留原端口和凭据。请在云平台防火墙放行输出的 TCP 端口；已启用的 UFW 会自动添加放行规则（换端口时自动清理旧端口规则）。新通道默认 SNI 为 `www.bing.com`，原通道的目标不变。
 
 ```bash
 liuisray-xhttp install --port 23456
+liuisray-xhttp install --port-range 20000-30000
 liuisray-xhttp install --random-port
 liuisray-xhttp install
 liuisray-xhttp install --latest-core
@@ -140,6 +143,7 @@ liuisray-xhttp show
 liuisray-xhttp status
 liuisray-xhttp logs
 liuisray-xhttp restart
+liuisray-xhttp uninstall
 ```
 
 `--port` 指定新端口，`--random-port` 重新随机选择端口，不带参数则保留端口并更新到最新版。改端口后需同步客户端链接和云平台防火墙。可用 `--address` 指定公网 IP/域名，`--server-name` 指定新通道的 SNI。

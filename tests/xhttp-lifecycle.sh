@@ -11,6 +11,8 @@ cleanup() {
 trap cleanup EXIT
 CONFIG_DIR="$TEST_DIR/config"; BIN_DIR="$TEST_DIR/bin"
 UNIT_FILE="$TEST_DIR/unit"; CLI_FILE="$TEST_DIR/cli"
+MAIN_STATE_FILE="$TEST_DIR/absent-main-state.env"
+MAIN_XRAY_BIN="$TEST_DIR/absent-main-xray"
 mkdir -p "$TEST_DIR/fixture"
 printf 'original-vless-and-hy2\n' >"$TEST_DIR/original-services"
 python3 - "$TEST_DIR/fixture" <<'PY'
@@ -103,4 +105,7 @@ after="$(sha256sum "$CONFIG_DIR/config.json" "$CONFIG_DIR/state.json" "$BIN_DIR/
 [[ "$before" == "$after" && -f "$TEST_DIR/active" && -f "$TEST_DIR/enabled" ]]
 grep -q 'original-vless-and-hy2' "$TEST_DIR/original-services"
 ! grep -Eq '(^| )(xray|hysteria-server)(\.service)?( |$)' "$TEST_DIR/calls"
-printf 'PASS: isolated install, credential-preserving port update and failed-restart rollback\n'
+uninstall_service >"$TEST_DIR/uninstall.log"
+[[ ! -e "$CONFIG_DIR/config.json" && ! -e "$CONFIG_DIR/state.json" && ! -e "$BIN_DIR/xray" && ! -e "$UNIT_FILE" && ! -e "$CLI_FILE" ]]
+grep -q 'original-vless-and-hy2' "$TEST_DIR/original-services"
+printf 'PASS: isolated install, credential-preserving port update, failed-restart rollback and uninstall\n'

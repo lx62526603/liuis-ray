@@ -2,7 +2,7 @@
 set -Eeuo pipefail
 umask 077
 
-INSTALLER_VERSION="0.7.5"
+INSTALLER_VERSION="0.8.0"
 PINNED_XRAY_VERSION="26.7.28"
 PINNED_HYSTERIA_VERSION="2.9.2"
 HYSTERIA_VERSION="$PINNED_HYSTERIA_VERSION"
@@ -336,11 +336,13 @@ AmbientCapabilities=CAP_NET_BIND_SERVICE
 NoNewPrivileges=true
 PrivateTmp=true
 ProtectHome=true
+ProtectSystem=strict
 ProtectControlGroups=true
 ProtectKernelModules=true
 ProtectKernelTunables=true
 RestrictSUIDSGID=true
 LockPersonality=true
+RestrictAddressFamilies=AF_INET AF_INET6 AF_UNIX
 EOF
 }
 
@@ -491,7 +493,7 @@ fi
 export DEBIAN_FRONTEND=noninteractive
 log "Installing required packages..."
 apt-get update
-apt-get install -y --no-install-recommends ca-certificates curl openssl qrencode unzip
+apt-get install -y --no-install-recommends ca-certificates curl openssl python3 qrencode unzip
 
 if [[ -z "$PUBLIC_ADDRESS" ]]; then
   log "Detecting the VPS public IPv4 address..."
@@ -641,20 +643,50 @@ else
   [[ -n "${UUID:-}" && -n "${PUBLIC_KEY:-}" && -n "${SHORT_ID:-}" ]] || die "Existing state is missing Xray client credentials."
 
   cp -a "$XRAY_CONFIG_FILE" "${XRAY_CONFIG_FILE}.backup.$(date -u +%Y%m%dT%H%M%SZ)"
-  sed -i \
-    -e 's/"network"[[:space:]]*:[[:space:]]*"tcp"/"network": "raw"/g' \
-    -e 's/"dest"[[:space:]]*:/"target":/g' \
-    -e 's/"loglevel"[[:space:]]*:[[:space:]]*"debug"/"loglevel": "warning"/g' \
-    -e 's/"show"[[:space:]]*:[[:space:]]*true/"show": false/g' \
-    "$XRAY_CONFIG_FILE"
-  if [[ "$MIGRATE_REALITY_TARGET" -eq 1 ]]; then
-    sed -i -e 's/www\.microsoft\.com/www.bing.com/g' \
-      -e 's/www\.cloudflare\.com/www.bing.com/g' "$XRAY_CONFIG_FILE"
-  fi
-  # The pinned core otherwise rejects third-party clients by version alone.
-  if ! grep -q '"minClientVer"[[:space:]]*:' "$XRAY_CONFIG_FILE"; then
-    sed -i '/"realitySettings"[[:space:]]*:[[:space:]]*{/a\          "minClientVer": "1.0.0",' "$XRAY_CONFIG_FILE"
-  fi
+  python3 - "$XRAY_CONFIG_FILE" "$MIGRATE_REALITY_TARGET" <<'PY'
+import json, sys
+
+path = sys.argv[1]
+migrate_target = sys.argv[2] == "1"
+
+with open(path, "r", encoding="utf-8") as f:
+    cfg = json.load(f)
+
+if isinstance(cfg.get("log"), dict) and cfg["log"].get("loglevel") == "debug":
+    cfg["log"]["loglevel"] = "warning"
+
+for inbound in cfg.get("inbounds", []):
+    if not isinstance(inbound, dict):
+        continue
+    stream = inbound.get("streamSettings")
+    if not isinstance(stream, dict):
+        continue
+    if stream.get("network") == "tcp":
+        stream["network"] = "raw"
+    rs = stream.get("realitySettings")
+    if isinstance(rs, dict):
+        if "dest" in rs:
+            if "target" not in rs:
+                rs["target"] = rs["dest"]
+            del rs["dest"]
+        if rs.get("show") is True:
+            rs["show"] = False
+        if migrate_target:
+            for old in ("www.microsoft.com", "www.cloudflare.com"):
+                if isinstance(rs.get("target"), str):
+                    rs["target"] = rs["target"].replace(old, "www.bing.com")
+                if isinstance(rs.get("serverNames"), list):
+                    rs["serverNames"] = [
+                        s.replace(old, "www.bing.com") if isinstance(s, str) else s
+                        for s in rs["serverNames"]
+                    ]
+        if "minClientVer" not in rs:
+            rs["minClientVer"] = "1.0.0"
+
+with open(path, "w", encoding="utf-8") as f:
+    json.dump(cfg, f, indent=2)
+    f.write("\n")
+PY
   /usr/local/bin/xray run -test -config "$XRAY_CONFIG_FILE"
 fi
 install -d -o root -g "$XRAY_GROUP" -m 750 "$(dirname -- "$XRAY_CONFIG_FILE")"
@@ -888,11 +920,22 @@ show_qr() {
       printf '\nHysteria2\n'
       qrencode -t ANSIUTF8 "$(build_hysteria_uri)"
       ;;
+    xhttp)
+      [[ -x "$XHTTP_CLI_FILE" ]] || die "XHTTP is not installed."
+      local xhttp_uri
+      xhttp_uri="$("$XHTTP_CLI_FILE" show | grep -m1 '^vless://' || true)"
+      [[ -n "$xhttp_uri" ]] || die "Could not read XHTTP share URI."
+      printf '\nVLESS + XHTTP + REALITY\n'
+      qrencode -t ANSIUTF8 "$xhttp_uri"
+      ;;
     all)
       show_qr vless
       show_qr hy2
+      if [[ -x "$XHTTP_CLI_FILE" ]]; then
+        show_qr xhttp || warn "Could not render XHTTP QR code."
+      fi
       ;;
-    *) die "Use: liuisray qr [vless|hy2|all]" ;;
+    *) die "Use: liuisray qr [vless|hy2|xhttp|all]" ;;
   esac
 }
 
@@ -984,12 +1027,19 @@ restart_services() {
       systemctl restart hysteria-server || return 1
       verify_services hysteria-server || return 1
       ;;
+    xhttp)
+      [[ -x "$XHTTP_CLI_FILE" ]] || { warn "XHTTP is not installed."; return 1; }
+      "$XHTTP_CLI_FILE" restart || return 1
+      ;;
     all)
       /usr/local/bin/xray run -test -config "$XRAY_CONFIG_FILE" || return 1
       systemctl restart xray hysteria-server || return 1
       verify_services xray hysteria-server || return 1
+      if [[ -x "$XHTTP_CLI_FILE" ]]; then
+        "$XHTTP_CLI_FILE" restart || return 1
+      fi
       ;;
-    *) warn "Use: liuisray restart [xray|hy2|all]"; return 1 ;;
+    *) warn "Use: liuisray restart [xray|hy2|xhttp|all]"; return 1 ;;
   esac
   show_status
 }
@@ -998,8 +1048,15 @@ show_logs() {
   case "${1:-all}" in
     xray) journalctl --no-pager -n 100 -u xray ;;
     hy2|hysteria2) journalctl --no-pager -n 100 -u hysteria-server ;;
-    all) journalctl --no-pager -n 100 -u xray -u hysteria-server ;;
-    *) warn "Use: liuisray logs [xray|hy2|all]"; return 1 ;;
+    xhttp) journalctl --no-pager -n 100 -u liuis-ray-xhttp ;;
+    all)
+      if [[ -r "$XHTTP_STATE_FILE" || -x "$XHTTP_CLI_FILE" ]]; then
+        journalctl --no-pager -n 100 -u xray -u hysteria-server -u liuis-ray-xhttp
+      else
+        journalctl --no-pager -n 100 -u xray -u hysteria-server
+      fi
+      ;;
+    *) warn "Use: liuisray logs [xray|hy2|xhttp|all]"; return 1 ;;
   esac
 }
 
@@ -1060,6 +1117,9 @@ uninstall_services() {
   load_state || return 1
   check_lifecycle_option "${1:-}" || return 1
   clean_installation || return 1
+  if [[ -x "${XHTTP_CLI_FILE:-}" && ! -L "$XHTTP_CLI_FILE" ]]; then
+    "$XHTTP_CLI_FILE" uninstall || warn "Failed to uninstall optional XHTTP service; run liuisray-xhttp uninstall manually."
+  fi
   log "本项目已卸载；恢复备份保留在 /var/backups/liuis-ray/。"
   log "系统依赖、账户、防火墙规则和 BBR 设置已保留。"
 }
@@ -1154,9 +1214,15 @@ menu() {
       10) reinstall_services; return $? ;;
       11) if uninstall_services; then return 0; fi; pause_menu ;;
       12)
-        printf 'TCP 端口（留空：首次随机，更新保留原端口）: '
+        printf 'TCP 端口或范围（如 23456 或 20000-30000；留空：首次随机，更新保留原端口）: '
         read -r xhttp_port || return 0
-        if [[ -n "$xhttp_port" ]]; then install_xhttp_option install --port "$xhttp_port"; else install_xhttp_option install; fi
+        if [[ "$xhttp_port" == *-* ]]; then
+          install_xhttp_option install --port-range "$xhttp_port"
+        elif [[ -n "$xhttp_port" ]]; then
+          install_xhttp_option install --port "$xhttp_port"
+        else
+          install_xhttp_option install
+        fi
         pause_menu ;;
       13) if update_management_script; then exec "$CLI_FILE" menu; fi; pause_menu ;;
       0) exit 0 ;;
@@ -1173,17 +1239,17 @@ No command opens the interactive management menu.
 
 Commands:
   show                         Show all installed share URIs, including optional XHTTP
-  qr [vless|hy2|all]           Show terminal QR codes
+  qr [vless|hy2|xhttp|all]     Show terminal QR codes
   status                       Show services, ports and BBR
-  logs [xray|hy2|all]          Show recent logs
-  restart [xray|hy2|all]       Validate and restart services
+  logs [xray|hy2|xhttp|all]    Show recent logs
+  restart [xray|hy2|xhttp|all] Validate and restart services
   update                       Install the pinned runtime components
   update-script                Update only the management script from main
   reinstall                    Clean and install afresh, with NEW credentials
   uninstall                    Remove managed services, binaries and configs
   bbr                          Enable and verify fq + BBR
   menu                         Open the interactive menu
-  xhttp [install [--port PORT | --random-port] [--latest-core] | show | status | logs | restart]
+  xhttp [install [--port PORT | --random-port | --port-range MIN-MAX] [--latest-core] | show | status | logs | restart | uninstall]
                                Manage the independent XHTTP + REALITY service
 
 Reinstall and uninstall run immediately, without a confirmation prompt.

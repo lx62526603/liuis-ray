@@ -6,6 +6,8 @@ CONFIG_DIR=/etc/liuis-ray-xhttp
 BIN_DIR=/usr/local/lib/liuis-ray-xhttp
 UNIT_FILE=/etc/systemd/system/liuis-ray-xhttp.service
 CLI_FILE=/usr/local/sbin/liuisray-xhttp
+MAIN_STATE_FILE=/etc/liuis-ray/state.env
+MAIN_XRAY_BIN=/usr/local/bin/xray
 SERVICE=liuis-ray-xhttp.service
 ACCOUNT=liuis-ray-xhttp
 PINNED_XRAY_VERSION=26.7.28
@@ -15,6 +17,11 @@ die() { printf '[liuisray-xhttp] ERROR: %s\n' "$*" >&2; exit 1; }
 log() { printf '[liuisray-xhttp] %s\n' "$*"; }
 
 validate_port() { [[ "$1" =~ ^[1-9][0-9]{0,4}$ ]] && (( 10#$1 <= 65535 )); }
+validate_port_range() {
+  [[ "$1" =~ ^([1-9][0-9]{0,4})-([1-9][0-9]{0,4})$ ]] || return 1
+  local lo="${BASH_REMATCH[1]}" hi="${BASH_REMATCH[2]}"
+  (( 10#$lo >= 1 && 10#$lo <= 10#$hi && 10#$hi <= 65535 ))
+}
 
 pinned_metadata() {
   case "$1" in
@@ -32,10 +39,25 @@ pinned_metadata() {
 
 choose_port() {
   python3 - "$1" <<'PY'
-import socket,sys
-with socket.socket() as s:
-    s.bind(('0.0.0.0',int(sys.argv[1])))
-    print(s.getsockname()[1])
+import random, socket, sys
+arg = sys.argv[1]
+if '-' in arg:
+    lo, hi = map(int, arg.split('-', 1))
+    candidates = list(range(lo, hi + 1)) if hi - lo <= 5000 else [random.randint(lo, hi) for _ in range(300)]
+    random.shuffle(candidates)
+    for port in candidates[:300]:
+        try:
+            with socket.socket() as s:
+                s.bind(('0.0.0.0', port))
+                print(port)
+                sys.exit(0)
+        except OSError:
+            continue
+    sys.exit('No free TCP port found in range ' + arg)
+else:
+    with socket.socket() as s:
+        s.bind(('0.0.0.0', int(arg)))
+        print(s.getsockname()[1])
 PY
 }
 
@@ -58,7 +80,8 @@ PY
 render_config() {
   python3 - "$@" <<'PY'
 import json,re,sys,ipaddress,uuid
-old,out,config,port,address,sni,version,newuuid,private,public,sid=sys.argv[1:]
+old,out,config,port,address,sni,version,newuuid,private,public,sid=sys.argv[1:12]
+name=sys.argv[12] if len(sys.argv)>12 else ''
 if old!='-':
     state=json.load(open(old))
     if not sni and state.get('sni') in ('www.cloudflare.com','www.microsoft.com'):
@@ -67,6 +90,9 @@ if old!='-':
 else:
     state=dict(uuid=newuuid,private_key=private,public_key=public,short_id=sid,path='/'+str(uuid.uuid4())+'/',sni=sni or 'www.bing.com')
 if sni: state['sni']=sni
+if name: state['name']=name
+if state.get('name'):
+    assert re.fullmatch(r'[A-Za-z0-9._-]{1,48}',state['name']), 'Invalid node name'
 address=address or state.get('address','')
 try: ipaddress.ip_address(address)
 except ValueError:
@@ -80,36 +106,51 @@ assert re.fullmatch(r'/[A-Za-z0-9/-]+/',state['path'])
 assert re.fullmatch(r'[A-Za-z0-9.-]+',state['sni'])
 stream=dict(network='xhttp',security='reality',xhttpSettings=dict(path=state['path'],mode='auto'),realitySettings=dict(show=False,minClientVer='1.0.0',target=state['sni']+':443',serverNames=[state['sni']],privateKey=state['private_key'],shortIds=[state['short_id']]))
 cfg=dict(log=dict(loglevel='warning'),inbounds=[dict(tag='vless-xhttp-reality',listen='0.0.0.0',port=state['port'],protocol='vless',settings=dict(clients=[dict(id=state['uuid'])],decryption='none'),streamSettings=stream)],outbounds=[dict(protocol='freedom',tag='direct')])
-for name,data in [(out,state),(config,cfg)]:
-    with open(name,'w') as f: json.dump(data,f,indent=2); f.write('\n')
+for path,data in [(out,state),(config,cfg)]:
+    with open(path,'w') as f: json.dump(data,f,indent=2); f.write('\n')
 PY
 }
 
 show_link() {
   [[ -r "$CONFIG_DIR/state.json" ]] || die 'XHTTP is not installed.'
-  python3 - "$CONFIG_DIR/state.json" <<'PY'
-import json,sys,urllib.parse
+  python3 - "$CONFIG_DIR/state.json" "$MAIN_STATE_FILE" <<'PY'
+import json,os,re,shlex,sys,urllib.parse
 s=json.load(open(sys.argv[1]))
+node_name=s.get('name','')
+if not node_name and len(sys.argv)>2 and os.path.isfile(sys.argv[2]):
+    try:
+        for line in open(sys.argv[2],encoding='utf-8',errors='replace'):
+            if line.startswith('NODE_NAME='):
+                val=shlex.split(line.split('=',1)[1].strip())[0]
+                if re.fullmatch(r'[A-Za-z0-9._-]{1,48}',val):
+                    node_name=val
+                break
+    except OSError:
+        pass
+node_name=node_name or 'liuis-ray'
 q=urllib.parse.urlencode(dict(encryption='none',security='reality',sni=s['sni'],fp='chrome',alpn='h2',pbk=s['public_key'],sid=s['short_id'],type='xhttp',path=s['path'],mode='auto'))
 host=s['address']; host='['+host+']' if ':' in host else host
 print('Xray '+s['version']+' | TCP '+str(s['port'])+' | XHTTP + REALITY')
-print('vless://'+s['uuid']+'@'+host+':'+str(s['port'])+'?'+q+'#liuis-ray-xhttp')
+print('vless://'+s['uuid']+'@'+host+':'+str(s['port'])+'?'+q+'#'+node_name+'-xhttp')
 PY
 }
 
 install_service() {
-  local port='' random=0 latest_core=0 address='' sni='' temp existing=- old_port='' asset
+  local port='' port_range='' random=0 latest_core=0 address='' sni='' name='' temp existing=- old_port='' asset
   while (($#)); do
     case "$1" in
       --port) [[ $# -ge 2 ]] || die 'Missing --port value'; validate_port "$2" || die 'Port must be 1-65535'; port="$2"; shift 2 ;;
+      --port-range) [[ $# -ge 2 ]] || die 'Missing --port-range value'; validate_port_range "$2" || die 'Port range must be MIN-MAX (1-65535)'; port_range="$2"; shift 2 ;;
       --random-port) random=1; shift ;;
       --latest-core) latest_core=1; shift ;;
       --address) [[ $# -ge 2 ]] || die 'Missing --address value'; address="$2"; shift 2 ;;
       --server-name) [[ $# -ge 2 ]] || die 'Missing --server-name value'; sni="$2"; shift 2 ;;
+      --name) [[ $# -ge 2 ]] || die 'Missing --name value'; name="$2"; shift 2 ;;
       *) die "Unknown option: $1" ;;
     esac
   done
-  [[ -z "$port" || "$random" == 0 ]] || die 'Choose --port or --random-port'
+  [[ -z "$port" || ( "$random" == 0 && -z "$port_range" ) ]] || die 'Choose --port, --random-port, or --port-range'
+  [[ "$random" == 0 || -z "$port_range" ]] || die 'Choose --random-port or --port-range'
   [[ "$(uname -s)" == Linux && -d /run/systemd/system ]] || die 'Linux with systemd is required.'
   for path in "$CONFIG_DIR" "$BIN_DIR" "$UNIT_FILE" "$CLI_FILE" \
       "$CONFIG_DIR/config.json" "$CONFIG_DIR/state.json" "$BIN_DIR/xray"; do
@@ -135,7 +176,9 @@ PY
   elif [[ -e "$BIN_DIR/xray" || -e "$UNIT_FILE" || -e "$CONFIG_DIR/config.json" ]]; then
     die 'Unmanaged XHTTP files found; no files were changed.'
   fi
-  if [[ "$random" == 1 || ( -z "$port" && -z "$old_port" ) ]]; then
+  if [[ -n "$port_range" ]]; then
+    port="$(choose_port "$port_range")"
+  elif [[ "$random" == 1 || ( -z "$port" && -z "$old_port" ) ]]; then
     port="$(choose_port 0)"
   elif [[ -z "$port" ]]; then
     port="$old_port"
@@ -162,10 +205,16 @@ PY
   fi
   local -a release
   mapfile -t release <"$temp/release.txt"
-  log "Downloading official Xray ${release[0]} for the separate XHTTP service."
-  curl -fLsS --retry 3 --connect-timeout 15 --max-time 300 "${release[1]}" -o "$temp/xray.zip"
-  printf '%s  %s\n' "${release[2]}" "$temp/xray.zip" | sha256sum -c -
-  unzip -qo "$temp/xray.zip" xray -d "$temp"
+  if [[ "$latest_core" == 0 && -f "$MAIN_XRAY_BIN" && ! -L "$MAIN_XRAY_BIN" && -x "$MAIN_XRAY_BIN" ]] &&
+      "$MAIN_XRAY_BIN" version 2>/dev/null | grep -F "Xray ${release[0]#v} " >/dev/null; then
+    log "Reusing verified Xray ${release[0]} binary from $MAIN_XRAY_BIN."
+    cp -p -- "$MAIN_XRAY_BIN" "$temp/xray"
+  else
+    log "Downloading official Xray ${release[0]} for the separate XHTTP service."
+    curl -fLsS --retry 3 --connect-timeout 15 --max-time 300 "${release[1]}" -o "$temp/xray.zip"
+    printf '%s  %s\n' "${release[2]}" "$temp/xray.zip" | sha256sum -c -
+    unzip -qo "$temp/xray.zip" xray -d "$temp"
+  fi
   chmod 755 "$temp/xray"
   "$temp/xray" version | grep -F "Xray ${release[0]#v} " >/dev/null || die 'Unexpected core version'
   local uuid='' private='' public='' sid=''
@@ -176,7 +225,7 @@ PY
     public="$(awk -F': ' '/^(Password|PublicKey)( \(PublicKey\))?:/ {print $2; exit}' "$temp/keys")"
     sid="$(openssl rand -hex 8)"
   fi
-  render_config "$existing" "$temp/state.json" "$temp/config.json" "$port" "$address" "$sni" "${release[0]}" "$uuid" "$private" "$public" "$sid"
+  render_config "$existing" "$temp/state.json" "$temp/config.json" "$port" "$address" "$sni" "${release[0]}" "$uuid" "$private" "$public" "$sid" "$name"
   "$temp/xray" run -test -config "$temp/config.json"
   cat >"$temp/service" <<EOF
 [Unit]
@@ -196,6 +245,7 @@ AmbientCapabilities=CAP_NET_BIND_SERVICE
 ProtectSystem=strict
 ProtectHome=true
 PrivateTmp=true
+RestrictAddressFamilies=AF_INET AF_INET6 AF_UNIX
 [Install]
 WantedBy=multi-user.target
 EOF
@@ -248,24 +298,69 @@ EOF
   trap - ERR
   if command -v ufw >/dev/null && ufw status | grep -q '^Status: active'; then
     ufw allow "${port}/tcp" || log "Open TCP $port manually in UFW."
+    if [[ -n "$old_port" && "$port" != "$old_port" ]]; then
+      ufw delete allow "${old_port}/tcp" >/dev/null 2>&1 || log "Remove old UFW rule TCP $old_port manually."
+    fi
   fi
   log "Installed independently. Open TCP $port in your cloud firewall. Backup: $backup"
   show_link
 }
 
+uninstall_service() {
+  [[ "$(uname -s)" == Linux && -d /run/systemd/system ]] || die 'Linux with systemd is required.'
+  local path
+  for path in "$CONFIG_DIR" "$BIN_DIR" "$UNIT_FILE" "$CLI_FILE" \
+      "$CONFIG_DIR/config.json" "$CONFIG_DIR/state.json" "$BIN_DIR/xray"; do
+    [[ ! -L "$path" ]] || die "Refusing redirected path: $path"
+  done
+  if [[ ! -e "$CONFIG_DIR/state.json" && ! -e "$CONFIG_DIR/config.json" && ! -e "$BIN_DIR/xray" && ! -e "$UNIT_FILE" ]]; then
+    log 'XHTTP is not installed.'
+    return 0
+  fi
+  local old_port='' backup file key
+  if [[ -r "$CONFIG_DIR/state.json" ]]; then
+    old_port="$(python3 - "$CONFIG_DIR/state.json" <<'PY' 2>/dev/null || true
+import json,sys
+print(json.load(open(sys.argv[1]))['port'])
+PY
+)"
+  fi
+  backup="$(mktemp -d /var/backups/liuis-ray-xhttp.XXXXXXXX)"
+  local -a files=("$BIN_DIR/xray" "$CONFIG_DIR/config.json" "$CONFIG_DIR/state.json" "$UNIT_FILE" "$CLI_FILE")
+  local -a keys=(xray config state unit cli)
+  for key in "${!files[@]}"; do
+    file="${files[$key]}"
+    [[ ! -f "$file" ]] || cp -p -- "$file" "$backup/${keys[$key]}"
+  done
+  systemctl stop "$SERVICE" 2>/dev/null || true
+  systemctl disable "$SERVICE" 2>/dev/null || true
+  for file in "${files[@]}"; do
+    rm -f -- "$file"
+  done
+  systemctl daemon-reload
+  systemctl reset-failed "$SERVICE" 2>/dev/null || true
+  rmdir -- "$CONFIG_DIR" "$BIN_DIR" 2>/dev/null || true
+  if [[ -n "$old_port" ]] && validate_port "$old_port" && command -v ufw >/dev/null && ufw status | grep -q '^Status: active'; then
+    ufw delete allow "${old_port}/tcp" >/dev/null 2>&1 || log "Remove old UFW rule TCP $old_port manually."
+  fi
+  log "Uninstalled XHTTP service. Recovery backup: $backup"
+}
+
 main() {
   [[ "${1:-}" != -h && "${1:-}" != --help && "${1:-}" != help ]] || {
-    printf '%s\n' 'Usage: liuisray-xhttp [install [--port PORT | --random-port] [--latest-core] [--address IP_OR_HOST] [--server-name SNI] | show | status | logs | restart]'
+    printf '%s\n' 'Usage: liuisray-xhttp [install [--port PORT | --random-port | --port-range MIN-MAX] [--latest-core] [--address IP_OR_HOST] [--server-name SNI] [--name NAME] | show | status | logs | restart | uninstall]'
     return
   }
   [[ "$(id -u)" == 0 ]] || die 'Run as root.'
   case "${1:-install}" in
     install) [[ $# == 0 ]] || shift; install_service "$@" ;;
+    --uninstall) uninstall_service ;;
     --*) install_service "$@" ;;
     show) show_link ;;
     status) systemctl status "$SERVICE" --no-pager ;;
     logs) journalctl -u "$SERVICE" -n 80 --no-pager ;;
     restart) "$BIN_DIR/xray" run -test -config "$CONFIG_DIR/config.json"; systemctl restart "$SERVICE" ;;
+    uninstall) uninstall_service ;;
     *) die 'Unknown command; use --help.' ;;
   esac
 }

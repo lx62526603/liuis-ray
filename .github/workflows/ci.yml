@@ -1,0 +1,45 @@
+name: CI
+
+on:
+  push:
+    branches: [main]
+    tags: ["v*"]
+  pull_request:
+
+jobs:
+  test:
+    runs-on: ubuntu-latest
+    steps:
+      - uses: actions/checkout@v4
+
+      - name: Check bash syntax
+        run: bash -n install.sh install-xhttp.sh update-script.sh tests/*.sh
+
+      - name: Run unit and lifecycle tests
+        run: |
+          bash tests/xhttp.sh
+          bash tests/xhttp-lifecycle.sh
+          bash tests/reality-target.sh
+          bash tests/lifecycle.sh
+          bash tests/show-config.sh
+          bash tests/show-status.sh
+          bash tests/update-script.sh
+
+      - name: Download pinned Xray 26.7.28 and latest Mihomo
+        run: |
+          mkdir -p .ci-bin
+          curl -fLsS https://github.com/XTLS/Xray-core/releases/download/v26.7.28/Xray-linux-64.zip -o .ci-bin/xray.zip
+          echo "8195d909f1109b8f3d99eefe401a3c451d7bf4af71f24d3815420f77e5dd2a40  .ci-bin/xray.zip" | sha256sum -c -
+          unzip -qo .ci-bin/xray.zip xray -d .ci-bin
+          chmod +x .ci-bin/xray
+
+          mihomo_url="$(curl -fsSL https://api.github.com/repos/MetaCubeX/mihomo/releases/latest | python3 -c "import json,sys; r=json.load(sys.stdin); print(next(a['browser_download_url'] for a in r['assets'] if 'mihomo-linux-amd64-v' in a['name'] and a['name'].endswith('.gz') and 'compatible' not in a['name']))")"
+          curl -fLsS "$mihomo_url" -o .ci-bin/mihomo.gz
+          gzip -dc .ci-bin/mihomo.gz > .ci-bin/mihomo
+          chmod +x .ci-bin/mihomo
+
+      - name: Run Xray and Mihomo end-to-end smoke tests
+        run: |
+          bash tests/core-config.sh .ci-bin/xray --smoke
+          SMOKE_TARGET=www.bing.com bash tests/xhttp-smoke.sh .ci-bin/xray
+          SMOKE_TARGET=www.bing.com bash tests/mihomo-xhttp-smoke.sh .ci-bin/xray .ci-bin/mihomo
