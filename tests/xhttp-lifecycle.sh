@@ -18,7 +18,7 @@ import pathlib,sys,zipfile,hashlib,json
 p=pathlib.Path(sys.argv[1])
 script='''#!/usr/bin/env bash
 case "$1" in
-version) echo 'Xray 26.11.9 test' ;;
+version) echo "Xray ${MOCK_XRAY_VER:-26.7.28} test" ;;
 uuid) echo '12345678-1234-1234-1234-123456789abc' ;;
 x25519) echo 'PrivateKey: AAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAA'; echo 'Password (PublicKey): BBBBBBBBBBBBBBBBBBBBBBBBBBBBBBBBBBBBBBBBBBB' ;;
 run) exit 0 ;;
@@ -27,8 +27,12 @@ esac
 '''
 with zipfile.ZipFile(p/'core.zip','w') as z: z.writestr('xray',script)
 h=hashlib.sha256((p/'core.zip').read_bytes()).hexdigest()
+(p/'core.sha256').write_text(h)
 json.dump(dict(tag_name='v26.11.9',draft=False,prerelease=False,assets=[dict(name='Xray-linux-64.zip',digest='sha256:'+h,browser_download_url='https://github.com/XTLS/Xray-core/releases/download/v26.11.9/Xray-linux-64.zip')]),open(p/'release.json','w'))
 PY
+pinned_metadata() {
+  printf 'v26.7.28\nhttps://github.com/XTLS/Xray-core/releases/download/v26.7.28/%s\n%s\n' "$1" "$(cat "$TEST_DIR/fixture/core.sha256")"
+}
 curl() {
   local output='' url='' arg
   while (($#)); do
@@ -83,7 +87,7 @@ systemctl() {
 (install_service --address 203.0.113.10) >"$TEST_DIR/first.log"
 cp "$CONFIG_DIR/state.json" "$TEST_DIR/first-state.json"
 SCRIPT_FILE="$CLI_FILE"
-(install_service --port 23456) >"$TEST_DIR/update.log"
+(MOCK_XRAY_VER=26.11.9 install_service --latest-core --port 23456) >"$TEST_DIR/update.log"
 python3 - "$CONFIG_DIR/state.json" "$TEST_DIR/first-state.json" <<'PY'
 import json,sys
 s=json.load(open(sys.argv[1])); t=json.load(open(sys.argv[2]))

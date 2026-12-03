@@ -8,12 +8,27 @@ UNIT_FILE=/etc/systemd/system/liuis-ray-xhttp.service
 CLI_FILE=/usr/local/sbin/liuisray-xhttp
 SERVICE=liuis-ray-xhttp.service
 ACCOUNT=liuis-ray-xhttp
+PINNED_XRAY_VERSION=26.7.28
 SCRIPT_FILE="$(realpath -- "${BASH_SOURCE[0]}")"
 
 die() { printf '[liuisray-xhttp] ERROR: %s\n' "$*" >&2; exit 1; }
 log() { printf '[liuisray-xhttp] %s\n' "$*"; }
 
 validate_port() { [[ "$1" =~ ^[1-9][0-9]{0,4}$ ]] && (( 10#$1 <= 65535 )); }
+
+pinned_metadata() {
+  case "$1" in
+    Xray-linux-64.zip)
+      printf 'v%s\nhttps://github.com/XTLS/Xray-core/releases/download/v%s/%s\n8195d909f1109b8f3d99eefe401a3c451d7bf4af71f24d3815420f77e5dd2a40\n' \
+        "$PINNED_XRAY_VERSION" "$PINNED_XRAY_VERSION" "$1"
+      ;;
+    Xray-linux-arm64-v8a.zip)
+      printf 'v%s\nhttps://github.com/XTLS/Xray-core/releases/download/v%s/%s\nf5698bb218ada3b4022db26fafc39601c5f53b46b19eb76c9616325985807501\n' \
+        "$PINNED_XRAY_VERSION" "$PINNED_XRAY_VERSION" "$1"
+      ;;
+    *) die "Unsupported asset: $1" ;;
+  esac
+}
 
 choose_port() {
   python3 - "$1" <<'PY'
@@ -44,7 +59,13 @@ render_config() {
   python3 - "$@" <<'PY'
 import json,re,sys,ipaddress,uuid
 old,out,config,port,address,sni,version,newuuid,private,public,sid=sys.argv[1:]
-state=json.load(open(old)) if old!='-' else dict(uuid=newuuid,private_key=private,public_key=public,short_id=sid,path='/'+str(uuid.uuid4())+'/',sni=sni or 'www.cloudflare.com')
+if old!='-':
+    state=json.load(open(old))
+    if not sni and state.get('sni') in ('www.cloudflare.com','www.microsoft.com'):
+        state['sni']='www.bing.com'
+        print('[liuisray-xhttp] Migrating saved REALITY SNI to www.bing.com; re-import client link.')
+else:
+    state=dict(uuid=newuuid,private_key=private,public_key=public,short_id=sid,path='/'+str(uuid.uuid4())+'/',sni=sni or 'www.bing.com')
 if sni: state['sni']=sni
 address=address or state.get('address','')
 try: ipaddress.ip_address(address)
@@ -57,7 +78,7 @@ assert all(re.fullmatch(r'[A-Za-z0-9_-]{43}',state[k]) for k in ['private_key','
 assert re.fullmatch(r'[0-9a-f]{16}',state['short_id'])
 assert re.fullmatch(r'/[A-Za-z0-9/-]+/',state['path'])
 assert re.fullmatch(r'[A-Za-z0-9.-]+',state['sni'])
-stream=dict(network='xhttp',security='reality',xhttpSettings=dict(path=state['path'],mode='auto'),realitySettings=dict(show=False,target=state['sni']+':443',serverNames=[state['sni']],privateKey=state['private_key'],shortIds=[state['short_id']]))
+stream=dict(network='xhttp',security='reality',xhttpSettings=dict(path=state['path'],mode='auto'),realitySettings=dict(show=False,minClientVer='1.0.0',target=state['sni']+':443',serverNames=[state['sni']],privateKey=state['private_key'],shortIds=[state['short_id']]))
 cfg=dict(log=dict(loglevel='warning'),inbounds=[dict(tag='vless-xhttp-reality',listen='0.0.0.0',port=state['port'],protocol='vless',settings=dict(clients=[dict(id=state['uuid'])],decryption='none'),streamSettings=stream)],outbounds=[dict(protocol='freedom',tag='direct')])
 for name,data in [(out,state),(config,cfg)]:
     with open(name,'w') as f: json.dump(data,f,indent=2); f.write('\n')
@@ -69,7 +90,7 @@ show_link() {
   python3 - "$CONFIG_DIR/state.json" <<'PY'
 import json,sys,urllib.parse
 s=json.load(open(sys.argv[1]))
-q=urllib.parse.urlencode(dict(encryption='none',security='reality',sni=s['sni'],fp='chrome',pbk=s['public_key'],sid=s['short_id'],type='xhttp',path=s['path'],mode='auto'))
+q=urllib.parse.urlencode(dict(encryption='none',security='reality',sni=s['sni'],fp='chrome',alpn='h2',pbk=s['public_key'],sid=s['short_id'],type='xhttp',path=s['path'],mode='auto'))
 host=s['address']; host='['+host+']' if ':' in host else host
 print('Xray '+s['version']+' | TCP '+str(s['port'])+' | XHTTP + REALITY')
 print('vless://'+s['uuid']+'@'+host+':'+str(s['port'])+'?'+q+'#liuis-ray-xhttp')
@@ -77,11 +98,12 @@ PY
 }
 
 install_service() {
-  local port='' random=0 address='' sni='' temp existing=- old_port='' asset
+  local port='' random=0 latest_core=0 address='' sni='' temp existing=- old_port='' asset
   while (($#)); do
     case "$1" in
       --port) [[ $# -ge 2 ]] || die 'Missing --port value'; validate_port "$2" || die 'Port must be 1-65535'; port="$2"; shift 2 ;;
       --random-port) random=1; shift ;;
+      --latest-core) latest_core=1; shift ;;
       --address) [[ $# -ge 2 ]] || die 'Missing --address value'; address="$2"; shift 2 ;;
       --server-name) [[ $# -ge 2 ]] || die 'Missing --server-name value'; sni="$2"; shift 2 ;;
       *) die "Unknown option: $1" ;;
@@ -132,11 +154,15 @@ PY
     aarch64|arm64) asset=Xray-linux-arm64-v8a.zip ;;
     *) die 'Only amd64 and arm64 are supported.' ;;
   esac
-  curl -fLsS --retry 3 --connect-timeout 15 --max-time 90 https://api.github.com/repos/XTLS/Xray-core/releases/latest -o "$temp/release.json"
-  release_metadata "$temp/release.json" "$asset" >"$temp/release.txt"
+  if [[ "$latest_core" == 1 ]]; then
+    curl -fLsS --retry 3 --connect-timeout 15 --max-time 90 https://api.github.com/repos/XTLS/Xray-core/releases/latest -o "$temp/release.json"
+    release_metadata "$temp/release.json" "$asset" >"$temp/release.txt"
+  else
+    pinned_metadata "$asset" >"$temp/release.txt"
+  fi
   local -a release
   mapfile -t release <"$temp/release.txt"
-  log "Downloading latest official Xray ${release[0]} for the separate XHTTP service."
+  log "Downloading official Xray ${release[0]} for the separate XHTTP service."
   curl -fLsS --retry 3 --connect-timeout 15 --max-time 300 "${release[1]}" -o "$temp/xray.zip"
   printf '%s  %s\n' "${release[2]}" "$temp/xray.zip" | sha256sum -c -
   unzip -qo "$temp/xray.zip" xray -d "$temp"
@@ -229,7 +255,7 @@ EOF
 
 main() {
   [[ "${1:-}" != -h && "${1:-}" != --help && "${1:-}" != help ]] || {
-    printf '%s\n' 'Usage: liuisray-xhttp [install [--port PORT | --random-port] [--address IP_OR_HOST] [--server-name SNI] | show | status | logs | restart]'
+    printf '%s\n' 'Usage: liuisray-xhttp [install [--port PORT | --random-port] [--latest-core] [--address IP_OR_HOST] [--server-name SNI] | show | status | logs | restart]'
     return
   }
   [[ "$(id -u)" == 0 ]] || die 'Run as root.'

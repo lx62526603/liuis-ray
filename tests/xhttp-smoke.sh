@@ -18,7 +18,7 @@ uuid="$("$CORE" uuid)"
 private="$(awk -F': ' '/^PrivateKey:/ {print $2}' "$TEST_DIR/keys")"
 public="$(awk -F': ' '/^(Password|PublicKey)( \(PublicKey\))?:/ {print $2; exit}' "$TEST_DIR/keys")"
 server_port="$(choose_port 0)"; client_port="$(choose_port 0)"; http_port="$(choose_port 0)"
-render_config - "$TEST_DIR/state.json" "$TEST_DIR/server.json" "$server_port" 127.0.0.1 www.cloudflare.com test "$uuid" "$private" "$public" 0123456789abcdef
+render_config - "$TEST_DIR/state.json" "$TEST_DIR/server.json" "$server_port" 127.0.0.1 "${SMOKE_TARGET:-}" test "$uuid" "$private" "$public" 0123456789abcdef
 python3 - "$TEST_DIR" "$client_port" "$http_port" <<'PY'
 import json,pathlib,sys
 p=pathlib.Path(sys.argv[1]); s=json.load(open(p/'state.json')); server=json.load(open(p/'server.json'))

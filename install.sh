@@ -2,7 +2,7 @@
 set -Eeuo pipefail
 umask 077
 
-INSTALLER_VERSION="0.7.4"
+INSTALLER_VERSION="0.7.5"
 PINNED_XRAY_VERSION="26.7.28"
 PINNED_HYSTERIA_VERSION="2.9.2"
 HYSTERIA_VERSION="$PINNED_HYSTERIA_VERSION"
@@ -1129,7 +1129,7 @@ EOF
   9) 更新代理核心
   10) 全新重装（清理旧配置，生成新链接，直接执行）
   11) 卸载清理（直接执行）
-  12) 独立安装/更新 VLESS + XHTTP + REALITY（最新版内核）
+  12) 独立安装/更新 VLESS + XHTTP + REALITY
   13) 更新管理脚本（只更新菜单，不更新内核或配置）
   0) 退出
 EOF
@@ -1183,8 +1183,8 @@ Commands:
   uninstall                    Remove managed services, binaries and configs
   bbr                          Enable and verify fq + BBR
   menu                         Open the interactive menu
-  xhttp [install [--port PORT | --random-port] | show | status | logs | restart]
-                               Manage the independent latest-core XHTTP service
+  xhttp [install [--port PORT | --random-port] [--latest-core] | show | status | logs | restart]
+                               Manage the independent XHTTP + REALITY service
 
 Reinstall and uninstall run immediately, without a confirmation prompt.
 EOF
