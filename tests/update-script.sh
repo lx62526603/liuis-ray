@@ -11,7 +11,14 @@ trap cleanup EXIT
 id() { echo 0; }
 systemctl() { echo 'Unexpected service mutation' >&2; exit 99; }
 apt-get() { echo 'Unexpected package mutation' >&2; exit 99; }
-export -f id systemctl apt-get
+install() {
+  local -a args=()
+  while (($#)); do
+    case "$1" in -o|-g) shift 2 ;; *) args+=("$1"); shift ;; esac
+  done
+  command install "${args[@]}"
+}
+export -f id systemctl apt-get install
 render_manager install.sh "$TEST_DIR/generated"
 bash "$TEST_DIR/generated" help | grep -q update-script
 grep -q '13) 更新管理脚本' "$TEST_DIR/generated"
